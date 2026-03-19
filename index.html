@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ikeda Task Agent - PC Optimized</title>
+
+  <!-- React / ReactDOM -->
+  <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+
+  <!-- Babel (JSX変換用) -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- XLSX (Excel読込用) -->
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+
+  <style>
+    /* ==== PC最適化レイアウト ==== */
+    body {
+      background-color: #f3f4f6;
+      padding: 20px;
+      font-family: 'Segoe UI', sans-serif;
+    }
+
+    .container {
+      max-width: 1100px;
+      margin: auto;
+    }
+
+    .card {
+      background: white;
+      border-radius: 6px;
+      padding: 20px;
+      box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+      margin-bottom: 20px;
+    }
+
+    .task-card {
+      border-left: 6px solid #3b82f6;
+      padding: 16px;
+      margin-bottom: 16px;
+      background: white;
+      border-radius: 6px;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+    }
+
+    .task-title {
+      font-size: 1.2rem;
+      font-weight: bold;
+    }
+  </style>
+</head>
+<body>
+  <div id="root" class="container"></div>
+
+  <!-- Reactアプリ本体（Block 2 以降に続く） -->
+  <script type="text/babel">
+/* ============================================
+   Excel 読み込み（列名ゆれ吸収・池田フィルタ対応版）
+   ============================================ */
+
+function normalizeKey(key) {
+  if (!key) return "";
+  return String(key)
+    .replace(/\s+/g, "")     // 空白削除
+    .replace(/　+/g, "")      // 全角空白削除
+    .replace(/\u200B/g, "")   // ゼロ幅スペース削除
+    .toLowerCase();           // 小文字化
+}
+
+function extractColumns(row) {
+  let taskName = "";
+  let deadline = "";
+  let note = "";
+  let担当 = "";
+
+  for (const rawKey in row) {
+    const key = normalizeKey(rawKey);
+    const value = row[rawKey];
+
+    // 担当列
+    if (key.includes("担当") || key.includes("たんとう")) {
+      担当 = String(value);
+    }
+
+    // 小分類 → 中分類 → 大分類 の優先順
+    if (!taskName && key.includes("小分類")) taskName = value;
+    if (!taskName && key.includes("中分類")) taskName = value;
+    if (!taskName && key.includes("大分類")) taskName = value;
+
+    // 期日・期限・納期
+    if (!deadline && (key.includes("期日") || key.includes("期限") || key.includes("納期"))) {
+      deadline = String(value);
+    }
+
+    // 備考・メモ・コメント
+    if (key.includes("備考") || key.includes("ビコウ") || key.includes("memo") || key.includes("メモ") || key.includes("comment")) {
+      note = String(value);
+    }
+  }
+
+  return { taskName, deadline, note, 担当 };
+}
+
+function importExcelFile(e, setTasks) {
+  const file = e.target.files[0];
+  const reader = new FileReader();
+
+  reader.onload = (evt) => {
+    const data = evt.target.result;
+    const workbook = XLSX.read(data, { type: "binary" });
+    const allTasks = [];
+
+    workbook.SheetNames.forEach((sheetName) => {
+      const rows = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { defval: "" });
+
+      rows.forEach((row) => {
+        const { taskName, deadline, note, 担当 } = extractColumns(row);
+
+        // 「池田」を含む担当のみ抽出
+        if (担当 && String(担当).includes("池田")) {
+          allTasks.push({
+            id: Date.now() + Math.random(),
+            title: taskName || "名称未設定",
+            deadline: deadline || "",
+            note: note || "",
+            category: "工程",
+            done: false,
+          });
+        }
+      });
+    });
+
+    setTasks((prev) => [...prev, ...allTasks]);
+  };
+
+  reader.readAsBinaryString(file);
+}
+/* ============================================
+   UI（React コンポーネント本体）
+   ============================================ */
+
+function App() {
+  const { useState } = React;
+
+  const [tasks, setTasks] = useState([]);
+  const [title, setTitle] = useState("");
+  const [deadline, setDeadline] = useState("");
+  const [note, setNote] = useState("");
+  const [category, setCategory] = useState("工程");
+
+  const categories = ["治具", "設備", "改善活動", "工程", "品質", "その他"];
+
+  // 優先度判定（期限が近い順）
+  function getPriority(deadline) {
+    if (!deadline) return "未設定";
+    const d = new Date(deadline);
+    const now = new Date();
+    const diff = (d - now) / (1000 * 60 * 60 * 24);
+
+    if (diff < 0) return "期限切れ";
+    if (diff < 3) return "高";
+    if (diff < 7) return "中";
+    return "低";
+  }
+
+  // タスク追加（手動）
+  const addTask = () => {
+    if (!title) return;
+
+    setTasks([
+      ...tasks,
+      {
+        id: Date.now(),
+        title,
+        deadline,
+        note,
+        category,
+        done: false,
+      },
+    ]);
+
+    setTitle("");
+    setDeadline("");
+    setNote("");
+    setCategory("工程");
+  };
+
+  // 完了 / 戻す
+  const toggleDone = (id) => {
+    setTasks(
+      tasks.map((t) =>
+        t.id === id ? { ...t, done: !t.done } : t
+      )
+    );
+  };
+
+  // 期限・優先度順にソート
+  const sorted = [...tasks].sort((a, b) => {
+    const pa = getPriority(a.deadline);
+    const pb = getPriority(b.deadline);
+
+    const order = {
+      "期限切れ": 0,
+      "高": 1,
+      "中": 2,
+      "低": 3,
+      "未設定": 4,
+    };
+
+    return order[pa] - order[pb];
+  });
+
+  return (
+    <div>
+      <h1 className="text-3xl font-bold mb-6">池田さん専用・タスク管理アプリ（PC版）</h1>
+
+      {/* Excel 読み込み */}
+      <div className="card">
+        <h2 className="text-xl font-bold mb-3">📁 Excel 取り込み</h2>
+        <input
+          type="file"
+          onChange={(e) => importExcelFile(e, setTasks)}
+          className="p-2 border rounded w-full"
+        />
+      </div>
+
+      {/* 手動入力フォーム */}
+      <div className="card">
+        <h2 className="text-xl font-bold mb-3">📝 手動でタスク追加</h2>
+
+        <input
+          className="w-full p-2 border rounded mb-3"
+placeholder="メモ・備考"
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+        />
+
+        <select
+          className="w-full p-2 border rounded mb-3"
+          value={category}
+          onChange={(e) => setCategory(e.target.value)}
+        >
+          {categories.map((c) => (
+            <option key={c}>{c}</option>
+          ))}
+        </select>
+
+        <button
+          onClick={addTask}
+          className="w-full p-2 bg-blue-600 text-white font-bold rounded"
+        >
+          追加
+        </button>
+      </div>
+
+      {/* タスク一覧 */}
+      <div className="card">
+        <h2 className="text-xl font-bold mb-3">📋 タスク一覧</h2>
+
+        {sorted.map((task) => (
+          <div
+            key={task.id}
+            className="task-card"
+            style={{
+              borderColor:
+                task.done
+                  ? "green"
+                  : getPriority(task.deadline) === "高"
+                  ? "#ef4444"
+                  : getPriority(task.deadline) === "中"
+                  ? "#eab308"
+                  : "#3b82f6",
+            }}
+          >
+            <div className="flex justify-between items-center">
+              <div>
+                <div className="task-title">{task.title}</div>
+                <div className="text-gray-600 text-sm">
+                  期限：{task.deadline || "未設定"}
+                </div>
+                <div className="text-gray-600 text-sm">
+                  区分：{task.category}
+                </div>
+                {task.note && (
+                  <div className="text-gray-500 text-sm">備考：{task.note}</div>
+                )}
+              </div>
+
+              <button
+                className="px-3 py-1 bg-gray-200 rounded"
+                onClick={() => toggleDone(task.id)}
+              >
+                {task.done ? "戻す" : "完了"}
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </
+/* ============================================
+   ReactDOM.render（アプリを画面に描画）
+   ============================================ */
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+
+  </script>
+</body>
+</html>
